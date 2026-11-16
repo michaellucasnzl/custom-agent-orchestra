@@ -7,12 +7,13 @@ gate** → implementation phases → one end-of-task verification gate → one e
 
 ## Install
 
-Workspace:
+Workspace (run from the target repo root; the `/.` form avoids nesting `.github/.github` when the directory already exists):
 
 ```bash
-cp -r harnesses/copilot/.github .github/
-cp -r harnesses/copilot/.vscode .vscode/
+cp -r harnesses/copilot/.github/. .github/
 ```
+
+Then merge `harnesses/copilot/.vscode/settings.json` into your own `.vscode/settings.json` rather than overwriting it.
 
 User scope (all projects): copy `.github/agents/*.agent.md` to `~/.copilot/agents/`
 (VS Code) or `%USERPROFILE%\.github\agents\` (Visual Studio).
@@ -25,6 +26,64 @@ subagent-only except Debugger, Security Auditor, and Scribe, which stay user-inv
 `.vscode/settings.json` sets `"chat.newSession.defaultMode": "conductor"` so new VS Code chat
 sessions start in the orchestrator. Visual Studio has no equivalent setting — select
 Conductor once from the agent picker; the choice is remembered per workspace.
+
+## Project commands
+
+The agents carry no project-specific commands. Add a section like this to the target repo's
+`.github/copilot-instructions.md` (or `AGENTS.md`); the Verifier reads it:
+
+```markdown
+## Build & test commands
+- Lint: `npm run lint`
+- Build: `npm run build`
+- Unit tests: `npm test`; single file: `npm test -- <path>`
+- E2E (only when UI, routes, or an API contract change): `npm run e2e -- --reporter=line`
+```
+
+Set `CI=true` as an environment variable. Agents do not prefix commands with it, which keeps
+commands portable to PowerShell and matchable by terminal auto-approve rules.
+
+## Fewer permission prompts
+
+Prompts come from terminal commands, file access outside approved scopes, and web fetches.
+Options, in order of increasing autonomy:
+
+1. **Terminal rules.** Put these in **User** settings; workspace terminal rules are not copied
+   to Copilot harness sessions. A `false` rule only forces a prompt, it does not block, and
+   Allow all skips it.
+
+   ```jsonc
+   {
+     "chat.tools.terminal.autoApprove": {
+       "/^git (status|diff|log|show)\\b/": true,
+       "/^npm (run )?(lint|build|test|e2e)\\b/": true,
+       "/^dotnet (build|test|format)\\b/": true
+     },
+     "chat.tools.edits.autoApprove": { "**/.env*": false, "**/*.pem": false }
+   }
+   ```
+
+2. **Assisted permissions** (permissions picker). An LLM judge approves routine calls and asks
+   only about risky ones.
+3. **Allow all** (permissions picker, or `/yolo` for one session). No prompts. Pair it with the
+   sandbox:
+
+   ```jsonc
+   {
+     "chat.agent.sandbox.enabled": "on",
+     "chat.agent.sandbox.allowUnsandboxedCommands": false
+   }
+   ```
+
+   The sandbox gives terminal commands read/write access to the working directory and confines
+   everything else. It does not cover built-in file tools, which are limited to the workspace.
+   Windows sandboxing is experimental and needs Windows 11 25H2 build 26200.9550+ (KB5124010)
+   or 26H1 build 28000.3086+ (KB5124006). Run `/sandbox policy` in a session to see what is
+   actually enforced. For stronger isolation use a worktree session (Agents window), a Dev
+   Container, or a cloud session.
+
+The agents' "never commit" and "read-only" rules are prompt text only, not enforced. Under Allow
+all, nothing technically stops an agent from committing; review the diff before you commit.
 
 ## Models
 
@@ -61,8 +120,14 @@ whatever model is selected in the picker. OpenAI equivalents by tier are
   of `background: true`, and never batches dependent work.
 - **Plan approval is a real stop.** The Conductor waits for an explicit approval message
   before any implementation phase runs.
-- **Tool boundaries come from `tools:`** in each agent file: Scout/Architect are read-only,
-  Implementer/Debugger can edit and run terminals, Verifier is execute-only, Reviewer and
-  Security Auditor are read-only with terminal inspection, Scribe can edit documentation.
+- **Tool boundaries come from `tools:`** in each agent file: Scout/Architect are read-only
+  (Scout has no web access), Implementer/Debugger can edit and run terminals, Verifier is
+  execute-only, Reviewer and Security Auditor are read-only with terminal inspection, Scribe
+  can edit documentation.
+- **Three tiers.** Trivial (one file, inline plan, one approval), fast path (at most two files,
+  short plan file), and the full Scout/Architect pipeline. The Conductor picks the lightest
+  tier that applies.
+- **Implementer runs only its own new tests.** The full build, suite, and E2E run once in the
+  Verifier's end-of-task gate.
 - **Model tiers are per-file**, not global: change one agent's `model:` line to move it to a
   stronger or cheaper Copilot model without touching the others.
